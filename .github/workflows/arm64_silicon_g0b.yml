@@ -1,0 +1,293 @@
+name: Physical ARM64 Silicon Gate G0B Witness (Luau 0.749)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - "src/vm/**"
+      - "src/core/**"
+      - "src/platform/**"
+      - "studio/**"
+      - "default.project.json"
+      - "tests/oracle_baseline.luau"
+      - "tests/test_platform_layer1_unit.luau"
+      - "tests/test_platform_unlock_batch_01.luau"
+      - "tests/test_platform_layer2_unit.luau"
+      - "tests/test_platform_gameapp_init_bringup.luau"
+      - "tests/test_platform_unlock_batch_02.luau"
+      - "tests/test_platform_layer3_decoders.luau"
+      - "tests/test_platform_gameapp_run_bringup.luau"
+      - "tests/test_platform_unlock_batch_03.luau"
+      - "tests/test_platform_layer4_vulkan_unit.luau"
+      - "tests/test_platform_layer4_window_bringup.luau"
+      - "tests/test_platform_unlock_batch_04.luau"
+      - "tests/test_platform_layer5_audio_input_unit.luau"
+      - "tests/test_platform_layer5_audio_input_bringup.luau"
+      - "tests/test_platform_unlock_batch_05.luau"
+      - "tests/test_platform_layer6_net_rng_unit.luau"
+      - "tests/test_platform_layer6_gameloop_net_bringup.luau"
+      - "tests/test_platform_unlock_batch_06.luau"
+      - "tests/test_platform_s45_live_assets_bringup.luau"
+      - "tests/test_platform_unlock_batch_07.luau"
+      - "tests/test_sky_runtime_host_live_assets.luau"
+      - "tests/test_platform_s46_ktx_mesh_unit.luau"
+      - "tests/test_platform_s46_level_bringup.luau"
+      - "tests/test_platform_s47_level_parsers_unit.luau"
+      - "tests/test_platform_s47_world_bringup.luau"
+      - "tests/test_platform_s48_camera_audio_unit.luau"
+      - "tests/test_platform_s48_multirealm_bringup.luau"
+      - "tests/test_platform_s49_animpack_hud_unit.luau"
+      - "tests/test_platform_s49_onstart_anim_hud_bringup.luau"
+      - "tests/test_platform_s50_slug_skinning_unit.luau"
+      - "tests/test_platform_s50_onstart_slug_skin_bringup.luau"
+      - "tests/test_platform_s51_npc_bt_unit.luau"
+      - "tests/test_platform_s51_onstart_npc_tick_bringup.luau"
+      - "tests/test_platform_s52_qsort_quest_unit.luau"
+      - "tests/test_platform_s52_onstart_qsort_quest_bringup.luau"
+      - "tests/test_platform_s53_crypto_constellation_unit.luau"
+      - "tests/test_platform_s53_onstart_crypto_constellation_bringup.luau"
+      - "tests/test_unified_sky_runtime_v3.luau"
+      - "tests/test_unified_sky_runtime_v4.luau"
+      - "tests/test_unified_sky_runtime_v5.luau"
+      - "tests/test_unified_sky_runtime_v6.luau"
+      - "tests/test_unified_sky_runtime_v7.luau"
+      - "tests/test_unified_sky_runtime_v8.luau"
+      - "tests/test_unified_sky_runtime_v9.luau"
+      - "tests/test_unified_sky_runtime_v10.luau"
+      - ".github/workflows/arm64_silicon_g0b.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  arm64-silicon-g0b-witness:
+    name: Native ARM64 Silicon Luau 0.749 (FPCR Probe, 45 Suites x 3 Modes = 135 Runs)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository (read-only verification)
+        uses: actions/checkout@v4
+
+      - name: Verify bare-metal / native ARM64 host architecture
+        run: |
+          set -euo pipefail
+          ARCH="$(uname -m)"
+          echo "uname -m = ${ARCH}"
+          test "${ARCH}" = "aarch64"
+          lscpu || true
+
+      - name: Install native AArch64 build tools
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build curl python3
+
+      - name: Build official Luau 0.749 natively on ARM64 silicon
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/luau-build
+          curl -fsSL "https://github.com/luau-lang/luau/archive/refs/tags/0.749.tar.gz" -o /tmp/luau-build/luau.tar.gz
+          tar -xzf /tmp/luau-build/luau.tar.gz -C /tmp/luau-build
+          cmake -S /tmp/luau-build/luau-0.749 -B /tmp/luau-build/out -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DLUAU_BUILD_CLI=ON \
+            -DLUAU_BUILD_TESTS=OFF
+          cmake --build /tmp/luau-build/out --target Luau.Repl.CLI Luau.Compile.CLI Luau.Analyze.CLI -j"$(nproc)"
+          file /tmp/luau-build/out/luau | grep -q "ARM aarch64"
+
+      - name: Probe physical ARM64 FPCR FTZ/DAZ bits & CPUID (Section 1.3 L142)
+        run: |
+          set -euo pipefail
+          cat <<'EOF' > /tmp/probe_arm64_fpcr.c
+          #include <stdint.h>
+          #include <stdio.h>
+          int main(void) {
+              uint64_t fpcr = 0;
+              __asm__ volatile("mrs %0, fpcr" : "=r"(fpcr));
+              unsigned fz = (unsigned)((fpcr >> 24) & 1ULL);
+              unsigned rmode = (unsigned)((fpcr >> 22) & 3ULL);
+              printf("FPCR=0x%016llX FZ=%u RMODE=%u\n", (unsigned long long)fpcr, fz, rmode);
+              return (fz == 0U && rmode == 0U) ? 0 : 1;
+          }
+          EOF
+          gcc -O2 /tmp/probe_arm64_fpcr.c -o /tmp/probe_arm64_fpcr
+          FPCR_LINE="$(/tmp/probe_arm64_fpcr)"
+          echo "${FPCR_LINE}"
+          echo "FPCR_LINE=${FPCR_LINE}" >> "$GITHUB_ENV"
+          uname -a | tee /tmp/uname_a.txt
+          grep -E "^(CPU implementer|CPU architecture|CPU variant|CPU part|CPU revision|Features)" /proc/cpuinfo | head -n 12 | tee /tmp/cpuinfo_arm64.txt || true
+
+      - name: Run 3-Mode ARM64 Silicon Parallel Suite Matrix (45 Suites x 3 Modes = 135 Runs)
+        run: |
+          cat <<'PY' > /tmp/run_arm64_matrix.py
+          import hashlib, json, os, platform, subprocess, tempfile, time
+          from concurrent.futures import ProcessPoolExecutor
+          from pathlib import Path
+
+          LUAU = Path("/tmp/luau-build/out/luau")
+          ROOT = Path(os.environ["GITHUB_WORKSPACE"]).resolve()
+          MODES = [
+              ("luau_cli_interpreter_arm64_silicon", ["-O2", "-g2"]),
+              ("luau_cli_codegen_arm64_silicon", ["--codegen", "-O2", "-g2"]),
+              ("luau_cli_codegen_cold_arm64_silicon", ["--codegen-cold", "-O2", "-g2"]),
+          ]
+
+          # Canonical suite definitions (45 suites: oracle_baseline + Unified v3..v10 + 36 S39..S53 platform suites)
+          SUITE_SPECS = [
+              # Heaviest suites scheduled first for optimal 4-vCPU load balancing
+              ("unified_sky_runtime_v10", "tests/test_unified_sky_runtime_v10.luau", ["OUT", "STATS"], "7D1EBAFF06F510680CCF97FD7EDE4429EDCD91C23A0D58323493E04FA542506C", {"mounted_native_functions": 101308}),
+              ("unified_sky_runtime_v9", "tests/test_unified_sky_runtime_v9.luau", ["OUT", "STATS"], "D9307BEF94D8164A0BB9C70410170772BC6EFD95B947070298B31451279E38E2", {"mounted_native_functions": 94808}),
+              ("unified_sky_runtime_v8", "tests/test_unified_sky_runtime_v8.luau", ["OUT", "STATS"], "036DC1C71B49300175BACAFB34EA62B57B0003077E18860E2A940842BF6C6314", {"mounted_native_functions": 54808}),
+              ("unified_sky_runtime_v7", "tests/test_unified_sky_runtime_v7.luau", ["OUT", "STATS"], "A4F889529682851E4D0A8E86EAB36E5FAF2B37E97087527C2F52B005F230B272", {"mounted_native_functions": 24808}),
+              ("unified_sky_runtime_v6", "tests/test_unified_sky_runtime_v6.luau", ["OUT", "STATS"], "0F3E4CC170B3E08FCEED68454F4506531DDACDBC7AC78859BE1819C23BC10D82", {"mounted_native_functions": 9808}),
+              ("unified_sky_runtime_v5", "tests/test_unified_sky_runtime_v5.luau", ["OUT", "STATS"], "E32ECD10F72A63929723045EC38DC153A47479B3CAB28F858FDF208698558183", {}),
+              ("unified_sky_runtime_v4", "tests/test_unified_sky_runtime_v4.luau", ["OUT", "STATS"], "7770B795DEDA1697AFB9D8D77A66F5C9D1083124796A5D080225621A79990FAE", {}),
+              ("unified_sky_runtime_v3", "tests/test_unified_sky_runtime_v3.luau", ["OUT", "TLB"], "FBD1CB42E5A2C67082DA78B45261069B813AAA020122426B15559A9CB9D85CFA", {}),
+              ("platform_unlock_batch_05", "tests/test_platform_unlock_batch_05.luau", ["OUT"], "9E560C95B8450B51F92BB02DEBE6AFA734DF14F49C256AEAAC308AE6BD7EABC7", {"classification": "[TERBATAS_PLATFORM_BRIDGE]", "unlocked_fdes": 3230}),
+              ("platform_unlock_batch_04", "tests/test_platform_unlock_batch_04.luau", ["OUT"], "516EC1A100F42FE3E26BEB2660277AF1D18240602E9B71EC71B7EDBC8976B2B0", {"classification": "[TERBATAS_PLATFORM_BRIDGE]", "unlocked_fdes": 3525}),
+              ("platform_unlock_batch_03", "tests/test_platform_unlock_batch_03.luau", ["OUT"], "8B9C95EE471A0742BDB47A9B3EFED5CC14ED7B3BCE0C25F9C32A719AE707F516", {"classification": "[TERBATAS_PLATFORM_BRIDGE]", "unlocked_fdes": 3541}),
+              ("platform_unlock_batch_02", "tests/test_platform_unlock_batch_02.luau", ["OUT"], "B012D32E0FD94A369F6554879D0E006E1DFAE70324544CCA93CDE1EA078F5574", {"classification": "[TERBATAS_PLATFORM_BRIDGE]", "unlocked_fdes": 3400}),
+              ("platform_unlock_batch_06", "tests/test_platform_unlock_batch_06.luau", ["OUT"], "8A726155F49267ECED6F8275407830BD7E6D3BB49B07D4C9404C998BFA77E953", {"classification": "[TERBATAS_PLATFORM_BRIDGE]", "unlocked_fdes": 2249}),
+              ("platform_unlock_batch_07", "tests/test_platform_unlock_batch_07.luau", ["OUT"], "E5FDE0FC51C1606C5C7148EF80C1650CDDC76DDA2E15AF5F57745D3843277F29", {"classification": "[TERBATAS_PLATFORM_BRIDGE]", "unlocked_fdes": 281}),
+              ("platform_unlock_batch_01", "tests/test_platform_unlock_batch_01.luau", ["OUT"], "BA8F70F0CE4B6A3D1F02A1DE27C161B3699FC8D398CA776517F7A76134040114", {"classification": "[TERBATAS_PLATFORM_BRIDGE]", "unlocked_fdes": 148}),
+              ("oracle_baseline", "tests/oracle_baseline.luau", ["OUT"], "E0B741472A2D8584FF5A30CCF62ED99B763511034AF35396A366F1334A51CA09", {}),
+              ("platform_layer1_unit", "tests/test_platform_layer1_unit.luau", ["OUT"], "974B67EFDCDAA9650140BAE976D1AB41C3013B48EA938D23AFB2F989FE073BCB", {"classification": "[TERBATAS_PLATFORM_BRIDGE]"}),
+              ("platform_layer2_unit", "tests/test_platform_layer2_unit.luau", ["OUT"], "992AC345DD08AEAFF7C7533A8D112D79510E4FEA59B5B6BEB480ED83E40DA019", {"classification": "[TERBATAS_PLATFORM_BRIDGE]"}),
+              ("platform_gameapp_init_bringup", "tests/test_platform_gameapp_init_bringup.luau", ["OUT"], "370576DEDC6A4A4E226BB326500CBC2F5AC806F763936C30165685DE7E562343", {"classification": "[TERBATAS_PLATFORM_BRIDGE]", "unlocked_fdes": 17}),
+              ("platform_layer3_decoders", "tests/test_platform_layer3_decoders.luau", ["OUT"], "D82BBD1723FD6F45A0D6A4D33DFDFF62F208D6CBCE3223273232070B9337AB08", {"classification": "[TERBATAS_PLATFORM_BRIDGE]", "unlocked_fdes": 92}),
+              ("platform_gameapp_run_bringup", "tests/test_platform_gameapp_run_bringup.luau", ["OUT"], "01C7E33F5253DFF2A67C09252EC1735BAE13F3DF2AEB4B5D55A892D7872FB35A", {"classification": "[TERBATAS_PLATFORM_BRIDGE]", "unlocked_fdes": 13}),
+              ("platform_layer4_vulkan_unit", "tests/test_platform_layer4_vulkan_unit.luau", ["OUT"], "4DFD8B92802330FAECB0D6228260065BCCF1A41E1FAE6E6E6DEA37C905FFC866", {"classification": "[TERBATAS_PLATFORM_BRIDGE]", "custom_gpu_shaders_available": False}),
+              ("platform_layer4_window_bringup", "tests/test_platform_layer4_window_bringup.luau", ["OUT"], "554E7401AA1C32BE935470B9EBCF46290AF51516AD862065B88AF11BB50A5E4A", {"classification": "[TERBATAS_PLATFORM_BRIDGE]", "unlocked_fdes": 178}),
+              ("platform_layer5_audio_input_unit", "tests/test_platform_layer5_audio_input_unit.luau", ["OUT"], "B6A113CA2BFD2E5569656DEF07BD148B10B3658A7D224BC9B9E9837A4B8557CE", {"classification": "[TERBATAS_PLATFORM_BRIDGE]", "custom_fmod_dsp_available": False}),
+              ("platform_layer5_audio_input_bringup", "tests/test_platform_layer5_audio_input_bringup.luau", ["OUT"], "BC23264681DF8E660032C330DA4CE88BF7DB023B8746505D983C812EF697F212", {"classification": "[TERBATAS_PLATFORM_BRIDGE]", "unlocked_fdes": 130}),
+              ("platform_layer6_net_rng_unit", "tests/test_platform_layer6_net_rng_unit.luau", ["OUT"], "917E38288821655084524C55349D87DE499E793ECF54711275224E2D09613CF0", {"classification": "[TERBATAS_PLATFORM_BRIDGE]", "offline_fail_closed_default": True}),
+              ("platform_layer6_gameloop_net_bringup", "tests/test_platform_layer6_gameloop_net_bringup.luau", ["OUT"], "B5F45EDA157DD07167AECCA48592D962D5F8CB139FE28C41776EF179D8890512", {"classification": "[TERBATAS_PLATFORM_BRIDGE]", "unlocked_fdes": 68}),
+              ("platform_s45_live_assets_bringup_standalone", "tests/test_platform_s45_live_assets_bringup.luau", ["OUT"], "87000F3BDD2854BBA4A56773278E80CCC5C70173CFA8648BF6BDBB5E6BCB0F05", {"classification": "[TERBATAS_PLATFORM_BRIDGE]", "unlocked_fdes": 33, "empty_vfs_fail_closed": True}),
+              ("sky_runtime_host_live_assets_standalone", "tests/test_sky_runtime_host_live_assets.luau", ["OUT"], "0374AB87FC94BF3D305FC8A31112AD6073550F5B91A40E9BBA3E4D0AD5589561", {"classification": "[TERBATAS_PLATFORM_BRIDGE]", "empty_vfs_fail_closed": True}),
+              ("platform_s46_ktx_mesh_unit_standalone", "tests/test_platform_s46_ktx_mesh_unit.luau", ["OUT"], "8AA3CC02B37838F819600F51BD4FB3876153BB42354326194DE913EA86739677", {"classification": "[TERBATAS_PLATFORM_BRIDGE]", "custom_gpu_shaders_available": False}),
+              ("platform_s46_level_bringup_standalone", "tests/test_platform_s46_level_bringup.luau", ["OUT"], "9379E4704E963FDCDE01C6D052E560289FE3B14BD8BB6F0E597DB61B59C987C8", {"classification": "[TERBATAS_PLATFORM_BRIDGE]", "unlocked_fdes": 45, "empty_vfs_fail_closed": True}),
+              ("platform_s47_level_parsers_unit_standalone", "tests/test_platform_s47_level_parsers_unit.luau", ["OUT"], "2F5E95E55091228E902440D13D5505A01450D5B19C66FFBBA9FC4EFA9C6E7B05", {"classification": "[TERBATAS_PLATFORM_BRIDGE]", "custom_gpu_shaders_available": False, "enable_s47_unwind_plt_implemented": 395}),
+              ("platform_s47_world_bringup_standalone", "tests/test_platform_s47_world_bringup.luau", ["OUT"], "080FAF01FB45A8E54BFE083F65A7C6BBF035939302B36ED63985E295D3AC1DED", {"classification": "[TERBATAS_PLATFORM_BRIDGE]", "unlocked_fdes": 5, "empty_vfs_fail_closed": True}),
+              ("platform_s48_camera_audio_unit_standalone", "tests/test_platform_s48_camera_audio_unit.luau", ["OUT"], "222467CAD4E15F36F0A949D9F0BD6C0222BCAC4ADE32BCACACB1939E1A816A65", {"classification": "[TERBATAS_PLATFORM_BRIDGE]", "custom_gpu_shaders_available": False, "custom_fmod_dsp_available": False}),
+              ("platform_s48_multirealm_bringup_standalone", "tests/test_platform_s48_multirealm_bringup.luau", ["OUT"], "B6A9218D2F6E3669FEB9D8DF30C5DE6BF3BFB53C24055E3A7B49C1A3D73648A0", {"classification": "[TERBATAS_PLATFORM_BRIDGE]", "unlocked_fdes": 17, "empty_vfs_fail_closed": True}),
+              ("platform_s49_animpack_hud_unit_standalone", "tests/test_platform_s49_animpack_hud_unit.luau", ["OUT"], "13EA539AE65D344EA85FDE9639F36E9F7DE59924A14646CE8991F7F9685F28CE", {"classification": "[TERBATAS_PLATFORM_BRIDGE]", "custom_gpu_shaders_available": False, "custom_fmod_dsp_available": False}),
+              ("platform_s49_onstart_anim_hud_bringup_standalone", "tests/test_platform_s49_onstart_anim_hud_bringup.luau", ["OUT"], "6EB09E6D4BEE67FA57B6F1163A235DF4AB7C702D10C456A3831645971FF6BD5F", {"classification": "[TERBATAS_PLATFORM_BRIDGE]", "unlocked_fdes": 10, "empty_vfs_fail_closed": True}),
+              ("platform_s50_slug_skinning_unit_standalone", "tests/test_platform_s50_slug_skinning_unit.luau", ["OUT"], "EFB2F31AA7D7C0E254C4026FF5862F3354DC7FC8A1EBA4CB2CD3F043F4F34233", {"classification": "[TERBATAS_PLATFORM_BRIDGE]", "custom_gpu_shaders_available": False, "custom_fmod_dsp_available": False}),
+              ("platform_s50_onstart_slug_skin_bringup_standalone", "tests/test_platform_s50_onstart_slug_skin_bringup.luau", ["OUT"], "F5DEAE07E7AB45A4326F8DE6DE4E23FBD9B273A58DD2D2D0CB5AE762DC4D9186", {"classification": "[TERBATAS_PLATFORM_BRIDGE]", "unlocked_fdes": 3, "empty_vfs_fail_closed": True}),
+              ("platform_s51_npc_bt_unit_standalone", "tests/test_platform_s51_npc_bt_unit.luau", ["OUT"], "D951D3FD7E16E6B439FBA493DDAA69CFC6B8E1EF9628E15955E85BF73C662394", {"classification": "[TERBATAS_PLATFORM_BRIDGE]", "custom_gpu_shaders_available": False, "custom_fmod_dsp_available": False}),
+              ("platform_s51_onstart_npc_tick_bringup_standalone", "tests/test_platform_s51_onstart_npc_tick_bringup.luau", ["OUT"], "EECFCDBFCD0BA9E1066795CAB07CBAA1D0586B115CDCA9179018498E6DDED1E0", {"classification": "[TERBATAS_PLATFORM_BRIDGE]", "unlocked_fdes": 11, "empty_vfs_fail_closed": True}),
+              ("platform_s52_qsort_quest_unit_standalone", "tests/test_platform_s52_qsort_quest_unit.luau", ["OUT"], "7C77EEB66F9F50CF4809749C073BD0261E042DB7A0D6F380777B987A64651176", {"classification": "[TERBATAS_PLATFORM_BRIDGE]", "custom_gpu_shaders_available": False, "custom_fmod_dsp_available": False}),
+              ("platform_s52_onstart_qsort_quest_bringup_standalone", "tests/test_platform_s52_onstart_qsort_quest_bringup.luau", ["OUT"], "AD850DDB87168A0E5C41C4B95725781E38D64E313EF5DBA75443B08D18D1EB76", {"classification": "[TERBATAS_PLATFORM_BRIDGE]", "unlocked_fdes": 3, "empty_vfs_fail_closed": True}),
+              ("platform_s53_crypto_constellation_unit_standalone", "tests/test_platform_s53_crypto_constellation_unit.luau", ["OUT"], "038275D2CED464A4223721ECEEE773226C38C88E2F26D5760AC836667CB6760A", {"classification": "[TERBATAS_PLATFORM_BRIDGE]", "custom_gpu_shaders_available": False, "custom_fmod_dsp_available": False}),
+              ("platform_s53_onstart_crypto_constellation_bringup_standalone", "tests/test_platform_s53_onstart_crypto_constellation_bringup.luau", ["OUT"], "8B60ADBEDD1BFC0C9BDA4B6B8A2C2601130E46095FE2E61A01E6D6305288C79B", {"classification": "[TERBATAS_PLATFORM_BRIDGE]", "unlocked_fdes": 6, "empty_vfs_fail_closed": True}),
+          ]
+
+          def run_suite_worker(spec):
+              skey, test_rel, keys, expected_sha, extra = spec
+              src_lines = (ROOT / test_rel).read_text(encoding="utf-8").splitlines()
+              dirs, body, in_h = [], [], True
+              for ln in src_lines:
+                  if in_h and ln.strip().startswith("--!"):
+                      dirs.append(ln)
+                  else:
+                      in_h = False
+                      body.append(ln)
+              ret_vars = ", ".join(f"__r{i}" for i in range(len(keys)))
+              prints = "\n".join(f'print("OUT_{k}:" .. __hex(__r{i}))' for i, k in enumerate(keys))
+              drv_src = (
+                  "\n".join(dirs) + ("\n" if dirs else "")
+                  + "local function __hex(b: buffer): string\n"
+                  + "  local n = buffer.len(b); local t = table.create(n)\n"
+                  + "  for i = 0, n - 1 do t[i+1] = string.format('%02x', buffer.readu8(b, i)) end\n"
+                  + "  return table.concat(t)\nend\n"
+                  + "local function __entry()\n" + "\n".join(body) + "\nend\n"
+                  + f"local {ret_vars} = __entry()\n{prints}\n"
+              )
+              out_map = {}
+              with tempfile.TemporaryDirectory(dir=str(ROOT), prefix=f".tmp_arm64_g0b_{skey}_") as td:
+                  drv = Path(td) / "driver.luau"
+                  drv.write_text(drv_src, encoding="utf-8", newline="\n")
+                  for mname, flags in MODES:
+                      proc = subprocess.run([str(LUAU), *flags, str(drv)], cwd=str(ROOT), capture_output=True, text=True, check=True)
+                      res = {}
+                      for line in proc.stdout.splitlines():
+                          if ":" in line:
+                              k, v = line.split(":", 1)
+                              for rk in keys:
+                                  if k == f"OUT_{rk}":
+                                      raw = bytes.fromhex(v.strip())
+                                      res[rk] = hashlib.sha256(raw).hexdigest().upper()
+                                      res[f"{rk}_bytes"] = str(len(raw))
+                      assert all(rk in res for rk in keys), f"Missing keys in {skey}/{mname}: {res}"
+                      assert res["OUT"] == expected_sha, f"Digest drift on {skey}/{mname}: got {res['OUT']} != {expected_sha}"
+                      out_map[mname] = res
+              return skey, expected_sha, extra, out_map
+
+          def main():
+              t0 = time.perf_counter()
+              # FMA hardware witness via temp .luau file (Luau 0.749 CLI takes file path)
+              fma_path = Path("/tmp/fma_probe.luau")
+              fma_path.write_text(
+                  "--!native\n"
+                  "local b=buffer.create(8)\n"
+                  "buffer.writef64(b,0,math.lerp(2.31,7.39,0.66))\n"
+                  "print(string.format('0x%08X%08X',buffer.readu32(b,4),buffer.readu32(b,0)))\n",
+                  encoding="utf-8",
+              )
+              fma_proc = subprocess.run(
+                  [str(LUAU), "--codegen-cold", "-O2", "-g2", str(fma_path)],
+                  capture_output=True, text=True, check=True,
+              )
+              fma_hex = fma_proc.stdout.strip()
+              assert fma_hex == "0x4016A6B50B0F27BB", f"Unexpected ARMv8 FMA witness: {fma_hex}"
+
+              workers = os.cpu_count() or 4
+              results_by_key = {}
+              with ProcessPoolExecutor(max_workers=workers) as ex:
+                  for skey, exp_sha, extra, out_map in ex.map(run_suite_worker, SUITE_SPECS):
+                      results_by_key[skey] = {**extra, "expected_sha256": exp_sha, "modes": out_map}
+                      print(f"[PASS] {skey}: 3/3 == {exp_sha[:16]}..", flush=True)
+
+              elapsed_sec = round(time.perf_counter() - t0, 2)
+              fpcr_line = os.environ.get("FPCR_LINE", "").strip()
+              assert "FZ=0" in fpcr_line and "RMODE=0" in fpcr_line, f"Unexpected ARM64 FPCR: {fpcr_line}"
+              uname_a = Path("/tmp/uname_a.txt").read_text(encoding="utf-8").strip() if Path("/tmp/uname_a.txt").exists() else ""
+              cpuinfo_txt = Path("/tmp/cpuinfo_arm64.txt").read_text(encoding="utf-8").strip() if Path("/tmp/cpuinfo_arm64.txt").exists() else ""
+
+              witness = {
+                  "schema_version": "2.6.0",
+                  "execution_environment": "github_actions_ubuntu_24_04_arm_native_silicon",
+                  "uname_m": platform.machine(),
+                  "uname_a": uname_a,
+                  "cpuinfo_arm64_head": cpuinfo_txt.splitlines(),
+                  "arm64_fpcr_probe": fpcr_line,
+                  "luau_version": "0.749",
+                  "armv8_fma_witness": fma_hex,
+                  "parallel_workers": workers,
+                  "total_suites_verified": len(SUITE_SPECS),
+                  "total_arm64_silicon_runs": len(SUITE_SPECS) * len(MODES),
+                  "all_arm64_silicon_modes_verified": True,
+              }
+              for skey in sorted(results_by_key.keys()):
+                  witness[skey] = results_by_key[skey]
+
+              w_bytes = (json.dumps(witness, indent=2, sort_keys=True) + "\n").encode("utf-8")
+              Path("arm64_silicon_g0b_witness.json").write_bytes(w_bytes)
+              print(f"PARALLEL_MATRIX_SECONDS={elapsed_sec}")
+              print("WITNESS_SHA256=" + hashlib.sha256(w_bytes).hexdigest().upper())
+              print("ARM64_SILICON_G0B_WITNESS=PASS")
+
+          if __name__ == "__main__":
+              main()
+          PY
+          python3 -u /tmp/run_arm64_matrix.py
+
+      - name: Upload deterministic ARM64 silicon G0B witness artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: arm64-silicon-g0b-witness
+          path: arm64_silicon_g0b_witness.json
+          retention-days: 90
